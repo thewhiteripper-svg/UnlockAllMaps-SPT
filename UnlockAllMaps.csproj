@@ -1,0 +1,144 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>TheWhiteRipper.UnlockAllMaps</RootNamespace>
+    <AssemblyName>UnlockAllMaps</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <OutputType>Library</OutputType>
+    <LangVersion>Latest</LangVersion>
+
+    <!-- Keep in sync with ModMetadata -->
+    <ModAuthor>TheWhiteRipper</ModAuthor>
+    <Version>1.0.0</Version>
+
+    <!--
+      Path to the SPT (Single Player Tushonka) installation root:
+      the folder containing SPT_Runtime\ and EscapeFromTarkov.exe.
+      Defaults to the standard layout: <SPT>\projects\UnlockAllMaps
+      Override with: dotnet build -p:SptGamePath="D:\SPT"
+    -->
+    <SptGamePath Condition="'$(SptGamePath)' == ''">$(MSBuildProjectDirectory)\..\..</SptGamePath>
+    <SptRuntimePath>$(SptGamePath)\SPT_Runtime</SptRuntimePath>
+    <ModInstallPath>$(SptRuntimePath)\user\mods\$(ModAuthor)-$(AssemblyName)</ModInstallPath>
+
+    <OutputPath>bin\$(Configuration)\$(ProjectName)\$(AssemblyName)\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+
+    <!--
+      Oldest SPT 5.0.x release whose API this build targets. SPT's mod loader
+      rejects a mod when the SPTarkov.Server.Core reference recorded in its
+      assembly is newer than the running server, so the build compiles
+      against copies of the installed SPT assemblies version-stamped with a
+      version the server reports (5.0.0.0) instead of a newer hotfix
+      (e.g. 5.0.1.0). That lets one DLL load on any 5.0.x server.
+    -->
+    <SptRefAssemblyVersion Condition="'$(SptRefAssemblyVersion)' == ''">5.0.0.0</SptRefAssemblyVersion>
+    <SptRefPath>$(MSBuildProjectDirectory)\obj\$(Configuration)\$(TargetFramework)\SptReferences\</SptRefPath>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>None</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <!-- Server assemblies are provided by the installed SPT 5.0.x server;
+       they must not be copied next to the mod DLL. The SPTarkov.* references
+       point at version-stamped copies produced by PrepareSptReferences. -->
+  <ItemGroup>
+    <Reference Include="SPTarkov.Server.Core">
+      <HintPath>$(SptRefPath)SPTarkov.Server.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SPTarkov.Common">
+      <HintPath>$(SptRefPath)SPTarkov.Common.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SPTarkov.DI">
+      <HintPath>$(SptRefPath)SPTarkov.DI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SemanticVersioning">
+      <HintPath>$(SptRuntimePath)\SemanticVersioning.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Generates the version-stamped SPTarkov.* reference copies in $(SptRefPath). -->
+  <UsingTask TaskName="VersionSptReference" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <InputPath ParameterType="System.String" Required="true" />
+      <OutputPath ParameterType="System.String" Required="true" />
+      <ReferenceVersion ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Reference Include="$(SptRuntimePath)\Mono.Cecil.dll" />
+      <Code Type="Fragment" Language="cs">
+        <![CDATA[
+        var version = System.Version.Parse(ReferenceVersion);
+        var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(InputPath);
+        assembly.Name.Version = version;
+        foreach (var reference in assembly.MainModule.AssemblyReferences)
+        {
+            if (reference.Name.StartsWith("SPTarkov."))
+            {
+                reference.Version = version;
+            }
+        }
+        assembly.Write(OutputPath);
+        ]]>
+      </Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="PrepareSptReferences"
+          BeforeTargets="ResolveAssemblyReferences"
+          Inputs="$(SptRuntimePath)\SPTarkov.Server.Core.dll;$(SptRuntimePath)\SPTarkov.Common.dll;$(SptRuntimePath)\SPTarkov.DI.dll;$(MSBuildProjectFullPath)"
+          Outputs="$(SptRefPath)SPTarkov.Server.Core.dll;$(SptRefPath)SPTarkov.Common.dll;$(SptRefPath)SPTarkov.DI.dll">
+    <MakeDir Directories="$(SptRefPath)" />
+    <VersionSptReference InputPath="$(SptRuntimePath)\SPTarkov.Server.Core.dll" OutputPath="$(SptRefPath)SPTarkov.Server.Core.dll" ReferenceVersion="$(SptRefAssemblyVersion)" />
+    <VersionSptReference InputPath="$(SptRuntimePath)\SPTarkov.Common.dll" OutputPath="$(SptRefPath)SPTarkov.Common.dll" ReferenceVersion="$(SptRefAssemblyVersion)" />
+    <VersionSptReference InputPath="$(SptRuntimePath)\SPTarkov.DI.dll" OutputPath="$(SptRefPath)SPTarkov.DI.dll" ReferenceVersion="$(SptRefAssemblyVersion)" />
+    <Message Importance="High" Text="Prepared SPT $(SptRefAssemblyVersion) reference assemblies in $(SptRefPath)" />
+  </Target>
+
+  <Target Name="CleanSptReferences" AfterTargets="Clean">
+    <RemoveDir Directories="$(SptRefPath)" />
+  </Target>
+
+  <!-- Copy the built mod into the game install so it can be tested immediately.
+       Disable with -p:CopyToGame=false -->
+  <PropertyGroup>
+    <CopyToGame Condition="'$(CopyToGame)' == ''">true</CopyToGame>
+  </PropertyGroup>
+  <Target Name="CopyToGame" AfterTargets="Build" Condition="'$(CopyToGame)' == 'true' And Exists('$(SptRuntimePath)')">
+    <MakeDir Directories="$(ModInstallPath)" />
+    <ItemGroup>
+      <ModFiles Include="$(TargetDir)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ModFiles)" DestinationFiles="@(ModFiles->'$(ModInstallPath)\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Message Importance="High" Text="UnlockAllMaps server mod copied to $(ModInstallPath)" />
+  </Target>
+
+  <!-- Release ZIP with the layout expected by mod installers:
+       SPT_Runtime/user/mods/TheWhiteRipper-UnlockAllMaps/... -->
+  <Target Name="ZipRelease" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+    <PropertyGroup>
+      <ReleaseDirectory>$(MSBuildProjectDirectory)\ReleaseZip\</ReleaseDirectory>
+      <ZipOutput>$(ReleaseDirectory)$(ModAuthor)-$(AssemblyName)-$(Version).zip</ZipOutput>
+      <ZipTempDir>$(IntermediateOutputPath)ReleaseZip\</ZipTempDir>
+    </PropertyGroup>
+    <MakeDir Directories="$(ReleaseDirectory)" />
+    <RemoveDir Directories="$(ZipTempDir)" />
+    <MakeDir Directories="$(ZipTempDir)SPT_Runtime\user\mods\$(ModAuthor)-$(AssemblyName)" />
+    <ItemGroup>
+      <ReleaseFiles Include="$(TargetDir)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ReleaseFiles)" DestinationFiles="@(ReleaseFiles->'$(ZipTempDir)SPT_Runtime\user\mods\$(ModAuthor)-$(AssemblyName)\%(RecursiveDir)%(Filename)%(Extension)')" />
+    <ZipDirectory SourceDirectory="$(ZipTempDir)" DestinationFile="$(ZipOutput)" Overwrite="true" />
+    <Message Importance="High" Text="Created release zip: $(ZipOutput)" />
+  </Target>
+
+</Project>
